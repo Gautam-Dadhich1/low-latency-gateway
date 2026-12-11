@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libgtest-dev dpdk dpdk-dev pkg-config
+      - run: cmake -S . -B build
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+      - name: DPDK smoke test on a virtual port
+        run: sudo ./build/llg_rx -l 0-1 --no-pci --no-huge -m 256 --vdev=net_ring0 -- 10000 3
+      - name: Parser tests under sanitizers
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined
+          cmake --build build-asan -j --target llg_tests
+          ctest --test-dir build-asan --output-on-failure
