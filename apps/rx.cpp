@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "llg/fix.hpp"
 #include "llg/protocol.hpp"
 
 namespace {
@@ -111,7 +112,10 @@ int main(int argc, char** argv) {
     std::vector<std::uint64_t> latency;
     latency.reserve(sender.total);
     llg::SequenceTracker tracker;
-    std::uint64_t updates = 0, ignored = 0;
+    std::vector<std::uint64_t> to_order;
+    to_order.reserve(sender.total);
+    std::array<char, llg::fix::kMaxMessage> order{};
+    std::uint64_t updates = 0, ignored = 0, order_bytes = 0;
     rte_eal_remote_launch(send_loop, &sender, sender_core);
 
     std::array<rte_mbuf*, kBurst> burst{};
@@ -128,6 +132,17 @@ int main(int argc, char** argv) {
                 for (std::size_t u = 0; u < packet.header.count; ++u)
                     updates += packet.update(u).qty > 0;
                 latency.push_back(rte_rdtsc() - packet.header.sent_tsc);
+                if (packet.header.count > 0) {
+                    // Placeholder trigger, not a strategy: one order per packet,
+                    // encoded and then discarded.
+                    const llg::Update first = packet.update(0);
+                    order_bytes += llg::fix::encode(
+                        {"LLG", "SIM", "BTC-USDT", "20261211-00:00:00.000",
+                         packet.header.sequence + 1, packet.header.sequence + 1,
+                         first.side != 0, first.price, first.qty},
+                        order);
+                    to_order.push_back(rte_rdtsc() - packet.header.sent_tsc);
+                }
             } else {
                 ++ignored;
             }
@@ -140,16 +155,20 @@ int main(int argc, char** argv) {
                 sender.failed, latency.size(), ignored);
     std::printf("updates %lu, lost %lu, out of order %lu\n", updates, tracker.lost,
                 tracker.out_of_order);
-    if (!latency.empty()) {
-        std::sort(latency.begin(), latency.end());
-        const double ns_per_tick = 1e9 / static_cast<double>(rte_get_tsc_hz());
+    const double ns_per_tick = 1e9 / static_cast<double>(rte_get_tsc_hz());
+    const auto report = [&](const char* label, std::vector<std::uint64_t>& ticks) {
+        if (ticks.empty()) return;
+        std::sort(ticks.begin(), ticks.end());
         const auto at = [&](double q) {
-            const auto i = static_cast<std::size_t>(q * static_cast<double>(latency.size() - 1));
-            return static_cast<double>(latency[i]) * ns_per_tick;
+            const auto i = static_cast<std::size_t>(q * static_cast<double>(ticks.size() - 1));
+            return static_cast<double>(ticks[i]) * ns_per_tick;
         };
-        std::printf("send-to-parsed ns: p50 %.0f, p99 %.0f, p99.9 %.0f, max %.0f (tick %.0f ns)\n",
+        std::printf("%s ns: p50 %.0f, p99 %.0f, p99.9 %.0f, max %.0f (tick %.0f ns)\n", label,
                     at(0.5), at(0.99), at(0.999), at(1.0), ns_per_tick);
-    }
+    };
+    report("send-to-parsed", latency);
+    report("send-to-order-encoded", to_order);
+    std::printf("order bytes encoded %lu\n", order_bytes);
 
     rte_eth_dev_stop(kPort);
     rte_eth_dev_close(kPort);
