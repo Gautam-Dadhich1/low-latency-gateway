@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.20)
+project(low_latency_gateway LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+add_library(llg INTERFACE)
+target_include_directories(llg INTERFACE include)
+
+include(CTest)
+if(BUILD_TESTING)
+  find_package(GTest REQUIRED)
+  include(GoogleTest)
+  add_executable(llg_tests tests/protocol_test.cpp)
+  target_link_libraries(llg_tests PRIVATE llg GTest::gtest_main)
+  target_compile_options(llg_tests PRIVATE -Wall -Wextra)
+  gtest_discover_tests(llg_tests)
+endif()
+
+# The receive app needs DPDK, so it is built only where DPDK is installed (Linux).
+find_package(PkgConfig)
+if(PkgConfig_FOUND)
+  pkg_check_modules(DPDK IMPORTED_TARGET libdpdk)
+endif()
+if(DPDK_FOUND)
+  add_executable(llg_rx apps/rx.cpp)
+  target_link_libraries(llg_rx PRIVATE llg PkgConfig::DPDK)
+  target_compile_options(llg_rx PRIVATE -Wall -Wextra)
+endif()
